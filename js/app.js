@@ -13,6 +13,8 @@ import { CONFIG } from './config.js?v=3.1';
 import { GalaxyEngine } from './galaxy.js';
 import { cosmicAudio } from './audio.js';
 import { RealStarMapEngine } from './starmap.js';
+import { syncClient } from './sync-client.js?v=5.0';
+import { CoupleFeaturesManager, escapeHtml } from './couple-features.js?v=5.0';
 
 class UniverseApp {
   constructor() {
@@ -59,8 +61,10 @@ class UniverseApp {
     this.setupMobilePullToDismiss();
     this.setupVoiceNote();
     this.setupCertificateDownload();
+    this.coupleFeatures = new CoupleFeaturesManager(this, syncClient);
+    this.coupleFeatures.init();
     this.setupLoveSignal();
-    this.registerServiceWorker();
+    syncClient.init();
     this.setupMusicControls();
     this.setupLightbox();
     this.setupGeneralEvents();
@@ -206,12 +210,16 @@ class UniverseApp {
       this.wishes = ["Sonsuza kadar seninle olmak ✨", "Gözlerinin hiç solmaması 🌸"];
     }
 
-    const renderWishesCloud = () => {
+    this._renderWishesCloud = () => {
       if (!cloud) return;
-      cloud.innerHTML = this.wishes.map(w => `<span class="wish-tag">✦ ${w}</span>`).join('');
+      cloud.innerHTML = this.wishes.map((w) => {
+        const txt = typeof w === 'string' ? w : w.text;
+        const author = typeof w === 'object' && w.author ? ` · ${w.author}` : '';
+        return `<span class="wish-tag">✦ ${escapeHtml(txt)}${escapeHtml(author)}</span>`;
+      }).join('');
     };
 
-    renderWishesCloud();
+    this._renderWishesCloud();
 
     const openWishModal = () => {
       if (modal) {
@@ -238,15 +246,19 @@ class UniverseApp {
     }
 
     if (form && input) {
-      form.addEventListener('submit', (e) => {
+      form.addEventListener('submit', async (e) => {
         e.preventDefault();
         const wishText = input.value.trim();
         if (!wishText) return;
 
-        // 1. Dileği kaydet
-        this.wishes.unshift(wishText);
+        // 1. Dileği kaydet (bulut senkronize veya yerel yedek)
+        this.wishes.unshift({ text: wishText, author: syncClient.role });
         localStorage.setItem('cosmic_wishes', JSON.stringify(this.wishes));
-        renderWishesCloud();
+        this._renderWishesCloud();
+
+        if (syncClient.dbConfigured) {
+          syncClient.postSyncAction({ type: 'wish-create', text: wishText });
+        }
 
         // 2. Galakside parıldayan kayan yıldız fırlat
         if (this.galaxyEngine) {
@@ -259,6 +271,14 @@ class UniverseApp {
         input.value = '';
         closeWishModal();
       });
+    }
+  }
+
+  syncRemoteWishes(remoteWishes) {
+    if (!Array.isArray(remoteWishes)) return;
+    this.wishes = remoteWishes;
+    if (this._renderWishesCloud) {
+      this._renderWishesCloud();
     }
   }
 
@@ -547,7 +567,7 @@ class UniverseApp {
     }
   }
 
-  // Gelecek Hayallerimiz (Bucket List)
+  // Gelecek Hayallerimiz (Senkronize Bucket List)
   initBucketList() {
     const saved = localStorage.getItem('ecrin_dreams');
     if (saved) {
@@ -566,18 +586,34 @@ class UniverseApp {
     const input = document.getElementById('new-dream-input');
 
     if (addForm && input) {
-      addForm.addEventListener('submit', (e) => {
+      addForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         const val = input.value.trim();
         if (!val) return;
 
-        this.dreams.push({ text: val, done: false });
-        this.saveDreams();
-        this.renderBucketList();
         input.value = '';
         cosmicAudio.playChime();
+        this.triggerHaptic(15);
+
+        if (syncClient.dbConfigured) {
+          const res = await syncClient.postSyncAction({ type: 'dream-create', text: val });
+          if (res && res.ok && this.coupleFeatures) {
+            this.coupleFeatures.showFloatingBanner(`Yeni hayal eklendi ve ${syncClient.getPartnerRole()}'e bildirim gitti! 🌠`);
+          }
+        } else {
+          this.dreams.push({ text: val, done: false, created_by: syncClient.role });
+          this.saveDreams();
+          this.renderBucketList();
+        }
       });
     }
+  }
+
+  syncRemoteDreams(remoteDreams) {
+    if (!Array.isArray(remoteDreams)) return;
+    this.dreams = remoteDreams;
+    this.saveDreams();
+    this.renderBucketList();
   }
 
   saveDreams() {
@@ -588,24 +624,62 @@ class UniverseApp {
     const listEl = document.getElementById('dreams-list');
     if (!listEl) return;
 
-    listEl.innerHTML = this.dreams.map((item, idx) => `
-      <li class="dream-item ${item.done ? 'done' : ''}">
-        <label class="custom-checkbox">
-          <input type="checkbox" ${item.done ? 'checked' : ''} data-index="${idx}">
-          <span class="checkmark"></span>
-          <span class="dream-text">${item.text}</span>
-        </label>
-      </li>
-    `).join('');
+    listEl.innerHTML = this.dreams.map((item, idx) => {
+      const idAttr = item.id !== undefined ? `data-id="${escapeHtml(item.id)}"` : '';
+      const meta = item.done && item.completed_by
+        ? `<span class="dream-meta-tag done">✨ ${escapeHtml(item.completed_by)} tamamladı</span>`
+        : item.created_by
+          ? `<span class="dream-meta-tag">${escapeHtml(item.created_by)} ekledi</span>`
+          : '';
+      return `
+        <li class="dream-item ${item.done ? 'done' : ''}">
+          <label class="custom-checkbox">
+            <input type="checkbox" ${item.done ? 'checked' : ''} data-index="${idx}" ${idAttr}>
+            <span class="checkmark"></span>
+            <span class="dream-text-wrap">
+              <span class="dream-text">${escapeHtml(item.text)}</span>
+              ${meta}
+            </span>
+          </label>
+          <button type="button" class="dream-delete-btn" data-delete-idx="${idx}" ${idAttr} title="Hayali Kaldır" aria-label="Hayali Kaldır">✕</button>
+        </li>
+      `;
+    }).join('');
 
-    listEl.querySelectorAll('input[type="checkbox"]').forEach(box => {
-      box.addEventListener('change', (e) => {
-        const i = parseInt(e.target.dataset.index);
-        this.dreams[i].done = e.target.checked;
+    listEl.querySelectorAll('input[type="checkbox"]').forEach((box) => {
+      box.addEventListener('change', async (e) => {
+        const i = parseInt(e.target.dataset.index, 10);
+        const checked = e.target.checked;
+        const remoteId = e.target.dataset.id;
+
+        this.dreams[i].done = checked;
         this.saveDreams();
         this.renderBucketList();
-        if (e.target.checked) {
+
+        if (checked) {
+          this.triggerHaptic(25);
           this.triggerCosmicConfetti();
+          cosmicAudio.playChime();
+        }
+
+        if (syncClient.dbConfigured && remoteId) {
+          await syncClient.postSyncAction({ type: 'dream-toggle', id: remoteId, done: checked });
+        }
+      });
+    });
+
+    listEl.querySelectorAll('button.dream-delete-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const i = parseInt(btn.dataset.deleteIdx, 10);
+        const remoteId = btn.dataset.id;
+        if (!confirm('Bu hayali listeden kaldırmak istiyor musun?')) return;
+
+        if (syncClient.dbConfigured && remoteId) {
+          await syncClient.postSyncAction({ type: 'dream-delete', id: remoteId });
+        } else {
+          this.dreams.splice(i, 1);
+          this.saveDreams();
+          this.renderBucketList();
         }
       });
     });
@@ -1394,7 +1468,7 @@ class UniverseApp {
     });
   }
 
-  // 💓 KOZMİK SEVGİ TUŞU & KALP SİNYALİ SİSTEMİ (ÇİFT HATLI YÖNLÜ BİLDİRİM & CANLI İLETİM)
+  // 💓 KOZMİK SEVGİ TUŞU & GERÇEK WEB PUSH BİLDİRİM SİSTEMİ
   setupLoveSignal() {
     // Çift Hat Yön Konfigürasyonu:
     // Sinyaller kesinlikle sadece karşı tarafın telefonuna gider; gönderen cihaz asla kendi sinyalini almaz.
@@ -1402,28 +1476,26 @@ class UniverseApp {
       Efe: {
         role: 'Efe',
         targetName: 'Ecrin',
-        publishTopic: 'ecrinim_to_ecrin_9941', // Efe bu kanala gönderir (Ecrin'in kutusu)
-        listenTopic: 'ecrinim_to_efe_9941',     // Efe bu kanalı dinler (Efe'nin kutusu)
+        publishTopic: 'ecrinim_to_ecrin_9941',
+        listenTopic: 'ecrinim_to_efe_9941',
         panelTitle: "Ecrin'in Telefonuna Sevgi Gönder",
-        panelSub: "Bu tuşa bastığında <strong>yalnızca Ecrin'in telefonuna</strong> bildirim, canlı kalp atışı ve aşk mesajı ulaşır.",
+        panelSub: "Bu tuşa bastığında <strong>yalnızca Ecrin'in telefonuna</strong> kilit ekranı bildirimi, canlı kalp atışı ve aşk mesajı ulaşır.",
         ctaTitle: "ECRİN'E GÖNDER ❤️",
         ctaSub: "Dokun & Kalbini Titret ✨",
-        targetPill: "Hedef: Ecrin'in Telefonu (Kişiye Özel Hat 📡)",
-        sentToast: "Sevgi sinyalin Ecrin'in telefonuna iletildi! 🚀❤️",
-        notificationTitle: "❤️ Efe'den Sevgi Sinyali!"
+        targetPill: "Hedef: Ecrin'in Telefonu (Gerçek Push Hattı 📡)",
+        sentToast: "Sevgi sinyalin Ecrin'in telefonuna iletildi! 🚀❤️"
       },
       Ecrin: {
         role: 'Ecrin',
         targetName: 'Efe',
-        publishTopic: 'ecrinim_to_efe_9941',    // Ecrin bu kanala gönderir (Efe'nin kutusu)
-        listenTopic: 'ecrinim_to_ecrin_9941',  // Ecrin bu kanalı dinler (Ecrin'in kutusu)
+        publishTopic: 'ecrinim_to_efe_9941',
+        listenTopic: 'ecrinim_to_ecrin_9941',
         panelTitle: "Efe'nin Telefonuna Sevgi Gönder",
-        panelSub: "Bu tuşa bastığında <strong>yalnızca Efe'nin telefonuna</strong> bildirim, canlı kalp atışı ve aşk mesajı ulaşır.",
+        panelSub: "Bu tuşa bastığında <strong>yalnızca Efe'nin telefonuna</strong> kilit ekranı bildirimi, canlı kalp atışı ve aşk mesajı ulaşır.",
         ctaTitle: "EFE'YE GÖNDER 💖",
         ctaSub: "Dokun & Kalbini Titret ✨",
-        targetPill: "Hedef: Efe'nin Telefonu (Kişiye Özel Hat 📡)",
-        sentToast: "Sevgi sinyalin Efe'nin telefonuna iletildi! 🚀💖",
-        notificationTitle: "💖 Ecrin'den Sevgi Sinyali!"
+        targetPill: "Hedef: Efe'nin Telefonu (Gerçek Push Hattı 📡)",
+        sentToast: "Sevgi sinyalin Efe'nin telefonuna iletildi! 🚀💖"
       }
     };
 
@@ -1440,8 +1512,13 @@ class UniverseApp {
     const enableNotifBtn = document.getElementById('enable-notifications-btn');
     const notifBtnText = document.getElementById('notif-btn-text');
     const testNotifBtn = document.getElementById('test-notification-btn');
+    const cloudStatusDot = document.getElementById('cloud-status-dot');
+    const cloudStatusText = document.getElementById('cloud-status-text');
     const permStatusDot = document.getElementById('perm-status-dot');
     const permStatusText = document.getElementById('perm-status-text');
+    const partnerPushDot = document.getElementById('partner-push-dot');
+    const partnerPushText = document.getElementById('partner-push-text');
+    const notifGuideHint = document.getElementById('notif-guide-hint');
     const totalCountEl = document.getElementById('total-love-count');
     const lastTimeEl = document.getElementById('last-love-time');
     const toastEl = document.getElementById('love-sent-toast');
@@ -1457,8 +1534,8 @@ class UniverseApp {
     const incomingReplyBtn = document.getElementById('incoming-love-reply-btn');
 
     // Durum Değişkenleri
-    let currentRole = localStorage.getItem('ecrinim_device_role') || 'Efe';
-    let totalLoveCount = parseInt(localStorage.getItem('ecrin_love_count') || '12', 10);
+    let currentRole = syncClient.role;
+    let totalLoveCount = parseInt(localStorage.getItem('ecrin_love_count') || '0', 10);
     let selectedMessage = "Seni çok seviyorum canım sevgilim! Kalbim daima senin için çarpıyor... 💖";
     let isSending = false;
     let eventSource = null;
@@ -1466,80 +1543,16 @@ class UniverseApp {
     let reconnectTimeout = null;
     const seenMessageIds = new Set();
 
-    // 1. Cihaz Kimliğini ve UI'ı Güncelleme
-    const applyDeviceRole = (role, notify = false) => {
-      if (!CHANNELS[role]) role = 'Efe';
-      currentRole = role;
-      localStorage.setItem('ecrinim_device_role', role);
-
-      const cfg = CHANNELS[role];
-
-      roleButtons.forEach(btn => {
-        btn.classList.toggle('active', btn.dataset.role === role);
-      });
-
-      if (panelTitle) panelTitle.textContent = cfg.panelTitle;
-      if (panelSubtitle) panelSubtitle.innerHTML = cfg.panelSub;
-      if (heartCtaTitle) heartCtaTitle.textContent = cfg.ctaTitle;
-      if (heartCtaSub) heartCtaSub.textContent = cfg.ctaSub;
-      if (targetPhoneName) targetPhoneName.textContent = cfg.targetPill;
-
-      // Dinleme kanalını hemen bu cihazın rolüne göre güncelle
-      connectSSE();
-
-      if (notify) {
-        showToast(`Bu cihaz: ${role === 'Efe' ? "Efe'nin Telefonu" : "Ecrin'in Telefonu"} olarak kaydedildi. Sinyaller sadece ${cfg.targetName}'e gidecek! ✨`);
-      }
-    };
-
-    roleButtons.forEach(btn => {
-      btn.addEventListener('click', () => {
-        this.triggerHaptic(15);
-        applyDeviceRole(btn.dataset.role, true);
-      });
-    });
-
-    // 2. Hazır Mesaj Seçici
-    loveChips.forEach(chip => {
-      chip.addEventListener('click', () => {
-        this.triggerHaptic(10);
-        loveChips.forEach(c => c.classList.remove('active'));
-        chip.classList.add('active');
-        selectedMessage = chip.dataset.msg;
-        if (customInput) customInput.value = '';
-      });
-    });
-
-    if (customInput) {
-      customInput.addEventListener('input', () => {
-        if (customInput.value.trim() !== '') {
-          loveChips.forEach(c => c.classList.remove('active'));
-          selectedMessage = customInput.value.trim();
-        }
-      });
-    }
-
-    // 3. İstatistikleri Güncelle
-    const updateStatsUI = () => {
-      if (totalCountEl) totalCountEl.textContent = totalLoveCount.toString();
-      const last = localStorage.getItem('ecrin_last_love_time');
-      if (lastTimeEl) {
-        lastTimeEl.textContent = last ? last : 'Henüz sinyal yok';
-      }
-    };
-    updateStatsUI();
-
-    // 4. Toast Mesajı Gösterici
     const showToast = (msg) => {
       if (!toastEl) return;
       if (toastText) toastText.textContent = msg;
       toastEl.classList.add('show');
-      setTimeout(() => {
+      clearTimeout(this._loveToastTimer);
+      this._loveToastTimer = setTimeout(() => {
         toastEl.classList.remove('show');
-      }, 3500);
+      }, 4200);
     };
 
-    // 5. Uçuşan Kalp Parçacıkları (Floating Hearts)
     const spawnFloatingHearts = () => {
       const emojis = ['💖', '❤️', '💕', '💓', '✨', '🌸', '💘', '💝'];
       for (let i = 0; i < 16; i++) {
@@ -1559,8 +1572,155 @@ class UniverseApp {
       }
     };
 
-    // 6. Yönlü Sevgi Sinyali Gönderme Fonksiyonu (Yalnızca Karşı Tarafa Gider)
-    const sendLove = async (customText = null) => {
+    const updateStatsUI = () => {
+      if (totalCountEl) totalCountEl.textContent = totalLoveCount.toString();
+      const last = localStorage.getItem('ecrin_last_love_time');
+      if (lastTimeEl) {
+        lastTimeEl.textContent = last ? last : 'Henüz sinyal yok';
+      }
+    };
+    updateStatsUI();
+
+    // 1. Profesyonel Canlı Teşhis Güncelleyici
+    const updateDiagnostics = (syncData = syncClient.lastSyncData) => {
+      const partner = CHANNELS[currentRole].targetName;
+
+      // Bulut & Veritabanı
+      if (syncData && syncData.dbConfigured && syncData.pushConfigured) {
+        if (cloudStatusDot) cloudStatusDot.className = 'status-dot green';
+        if (cloudStatusText) cloudStatusText.innerHTML = 'Bulut & Web Push: <strong style="color:#10b981;">Aktif ✅</strong>';
+      } else if (syncData && syncData.dbConfigured) {
+        if (cloudStatusDot) cloudStatusDot.className = 'status-dot';
+        if (cloudStatusText) cloudStatusText.innerHTML = 'Bulut: <strong>Bağlı</strong> (VAPID bekleniyor)';
+      } else {
+        if (cloudStatusDot) cloudStatusDot.className = 'status-dot';
+        if (cloudStatusText) cloudStatusText.innerHTML = 'Bulut: <strong style="color:#f59e0b;">Canlı Yedek Hat (Kurulum Bekliyor)</strong>';
+      }
+
+      // Bu Cihaz Bildirim İzni
+      if (syncClient.isIOSBrowserNotInstalled()) {
+        if (permStatusDot) permStatusDot.className = 'status-dot';
+        if (permStatusText) permStatusText.innerHTML = 'Bu Cihaz: <strong style="color:#f59e0b;">iOS Ana Ekrana Ekle Gerekli</strong>';
+        if (notifBtnText) notifBtnText.textContent = '📲 iPhone Ana Ekrana Ekle Rehberi';
+        if (enableNotifBtn) enableNotifBtn.classList.remove('granted');
+      } else if (!('Notification' in window)) {
+        if (permStatusDot) permStatusDot.className = 'status-dot red';
+        if (permStatusText) permStatusText.innerHTML = 'Bu Cihaz: <strong>Bildirim Desteklenmiyor</strong>';
+        if (notifBtnText) notifBtnText.textContent = 'Tarayıcı Desteklemiyor';
+        if (enableNotifBtn) enableNotifBtn.disabled = true;
+      } else {
+        const state = Notification.permission;
+        if (state === 'granted' && syncClient.pushSubscribed) {
+          if (permStatusDot) permStatusDot.className = 'status-dot green';
+          if (permStatusText) permStatusText.innerHTML = 'Bu Cihaz (Push): <strong style="color:#10b981;">Kilit Ekranı Hazır ✅</strong>';
+          if (notifBtnText) notifBtnText.textContent = '✅ Kilit Ekranı Bildirimleri Aktif';
+          if (enableNotifBtn) enableNotifBtn.classList.add('granted');
+        } else if (state === 'granted') {
+          if (permStatusDot) permStatusDot.className = 'status-dot green';
+          if (permStatusText) permStatusText.innerHTML = 'Bu Cihaz: <strong style="color:#10b981;">İzin Açık ✅</strong>';
+          if (notifBtnText) notifBtnText.textContent = '✅ Bildirim İzni Açık (Push Bağla)';
+          if (enableNotifBtn) enableNotifBtn.classList.add('granted');
+        } else if (state === 'denied') {
+          if (permStatusDot) permStatusDot.className = 'status-dot red';
+          if (permStatusText) permStatusText.innerHTML = 'Bu Cihaz: <strong style="color:#ef4444;">Engellendi (Ayarlardan Aç)</strong>';
+          if (notifBtnText) notifBtnText.textContent = '❌ Bildirim İzni Engellendi';
+          if (enableNotifBtn) enableNotifBtn.classList.remove('granted');
+        } else {
+          if (permStatusDot) permStatusDot.className = 'status-dot';
+          if (permStatusText) permStatusText.innerHTML = 'Bu Cihaz: <strong style="color:#f59e0b;">İzin Bekliyor</strong>';
+          if (notifBtnText) notifBtnText.textContent = '🔔 Kilit Ekranı Bildirimlerini Aç';
+          if (enableNotifBtn) enableNotifBtn.classList.remove('granted');
+        }
+      }
+
+      // Karşı Tarafın Telefon Durumu
+      if (syncData && syncData.dbConfigured && syncData.pushStatus) {
+        const pInfo = syncData.pushStatus[partner] || { activeCount: 0 };
+        if (pInfo.activeCount > 0) {
+          if (partnerPushDot) partnerPushDot.className = 'status-dot green';
+          if (partnerPushText) partnerPushText.innerHTML = `${partner}'in Telefonu: <strong style="color:#10b981;">Kilit Ekranı Hazır (${pInfo.activeCount} cihaz) ✅</strong>`;
+        } else {
+          if (partnerPushDot) partnerPushDot.className = 'status-dot';
+          if (partnerPushText) partnerPushText.innerHTML = `${partner}'in Telefonu: <strong style="color:#f59e0b;">Bildirim izni henüz açılmadı</strong>`;
+        }
+      } else {
+        if (partnerPushDot) partnerPushDot.className = 'status-dot';
+        if (partnerPushText) partnerPushText.innerHTML = `${partner}'in Telefonu: <strong>Yedek Çift Hat</strong>`;
+      }
+
+      if (liveStatusText) {
+        if (syncData && syncData.dbConfigured) {
+          liveStatusText.textContent = `Bulut & Web Push Aktif · ${currentRole} Olarak Bağlı`;
+        } else {
+          liveStatusText.textContent = `Canlı Hat: ${currentRole} Dinlemede`;
+        }
+      }
+
+      if (notifGuideHint && syncClient.isIOSBrowserNotInstalled()) {
+        notifGuideHint.innerHTML = `📲 <strong>iPhone Algılandı:</strong> Safari'nin altındaki <em>Paylaş (⬆) ➔ Ana Ekrana Ekle</em> adımını yapıp uygulamayı ana ekrandan açtığında gerçek kilit ekranı bildirimleri açılır.`;
+      }
+    };
+
+    // 2. Cihaz Kimliği Değiştirme
+    const applyDeviceRole = async (role, notify = false) => {
+      if (!CHANNELS[role]) role = 'Efe';
+      currentRole = role;
+      const cfg = CHANNELS[role];
+
+      roleButtons.forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.role === role);
+      });
+
+      if (panelTitle) panelTitle.textContent = cfg.panelTitle;
+      if (panelSubtitle) panelSubtitle.innerHTML = cfg.panelSub;
+      if (heartCtaTitle) heartCtaTitle.textContent = cfg.ctaTitle;
+      if (heartCtaSub) heartCtaSub.textContent = cfg.ctaSub;
+      if (targetPhoneName) targetPhoneName.textContent = cfg.targetPill;
+
+      if (notify) {
+        await syncClient.setRole(role);
+      }
+      updateDiagnostics();
+
+      // Veritabanı henüz bağlı değilse yedek SSE hattını yeni role bağla
+      if (!syncClient.dbConfigured) {
+        connectFallbackSSE();
+      }
+
+      if (notify) {
+        showToast(`Bu cihaz: ${role === 'Efe' ? "Efe'nin Telefonu" : "Ecrin'in Telefonu"} olarak ayarlandı. Sinyaller sadece ${cfg.targetName}'e gider! ✨`);
+      }
+    };
+
+    roleButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.triggerHaptic(15);
+        applyDeviceRole(btn.dataset.role, true);
+      });
+    });
+
+    // 3. Hazır Mesaj Seçici
+    loveChips.forEach((chip) => {
+      chip.addEventListener('click', () => {
+        this.triggerHaptic(10);
+        loveChips.forEach((c) => c.classList.remove('active'));
+        chip.classList.add('active');
+        selectedMessage = chip.dataset.msg;
+        if (customInput) customInput.value = '';
+      });
+    });
+
+    if (customInput) {
+      customInput.addEventListener('input', () => {
+        if (customInput.value.trim() !== '') {
+          loveChips.forEach((c) => c.classList.remove('active'));
+          selectedMessage = customInput.value.trim();
+        }
+      });
+    }
+
+    // 4. Sevgi Sinyali Gönderme (Önce Gerçek Web Push API, Bulut Yoksa Yedek Çift Hat)
+    const sendLove = async (customText = null, signalType = 'love') => {
       const now = Date.now();
       if (now - lastSentTimestamp < 1200 || isSending) return;
       lastSentTimestamp = now;
@@ -1568,9 +1728,7 @@ class UniverseApp {
 
       const cfg = CHANNELS[currentRole];
       const messageToSend = customText || (customInput && customInput.value.trim()) || selectedMessage;
-      const uniqueMsgId = 'love_' + now + '_' + Math.random().toString(36).substring(2, 7);
 
-      // Kendi cihazında yerel pozitif görsel & işitsel geri bildirimler
       this.triggerHaptic(35);
       cosmicAudio.playHeartbeat();
       this.triggerCosmicConfetti();
@@ -1589,31 +1747,47 @@ class UniverseApp {
       localStorage.setItem('ecrin_last_love_time', `${currentRole} ➔ ${cfg.targetName} (${timeStr})`);
       updateStatsUI();
 
-      showToast(cfg.sentToast);
-
-      // Karşı tarafın özel hattına iletim POST isteği
       try {
-        const payload = JSON.stringify({
-          id: uniqueMsgId,
-          sender: currentRole,
-          recipient: cfg.targetName,
-          text: messageToSend,
-          time: now
-        });
-
-        await fetch(`https://ntfy.sh/${cfg.publishTopic}`, {
-          method: 'POST',
-          headers: {
-            'Title': `${currentRole === 'Efe' ? '❤️ Efe\'den' : '💖 Ecrin\'den'} Sevgi Sinyali: Seni Seviyorum!`,
-            'Priority': 'urgent',
-            'Tags': 'heart,sparkles',
-            'Click': 'https://ecrinim-omega.vercel.app/#love',
-            'Icon': 'https://ecrinim-omega.vercel.app/apple-touch-icon.png'
-          },
-          body: payload
-        });
+        if (syncClient.dbConfigured) {
+          const res = await syncClient.sendLoveSignal(messageToSend, signalType);
+          if (res && res.ok) {
+            const del = res.delivery || {};
+            if (del.delivered > 0) {
+              showToast(`${cfg.targetName}'in telefonuna gerçek kilit ekranı bildirimi ulaştı! ✅❤️`);
+            } else if (del.configured === false) {
+              showToast(`Sinyal kaydedildi! (Kilit ekranı için sunucu VAPID anahtarı bekleniyor) 💓`);
+            } else {
+              showToast(`Sinyal kaydedildi! ${cfg.targetName} kilit ekranı bildirimini açtığında telefonuna düşecek 💌`);
+            }
+            if (customInput) customInput.value = '';
+          } else {
+            showToast((res && res.error) || 'Sinyal iletilirken hata oluştu.');
+          }
+        } else {
+          // Yedek ntfy çift hat (DATABASE_URL henüz ayarlanmamışsa)
+          showToast(cfg.sentToast);
+          const uniqueMsgId = 'love_' + now + '_' + Math.random().toString(36).substring(2, 7);
+          await fetch(`https://ntfy.sh/${cfg.publishTopic}`, {
+            method: 'POST',
+            headers: {
+              'Title': `${currentRole === 'Efe' ? "❤️ Efe'den" : "💖 Ecrin'den"} Sevgi Sinyali: Seni Seviyorum!`,
+              'Priority': 'urgent',
+              'Tags': 'heart,sparkles',
+              'Click': 'https://ecrinim-omega.vercel.app/#love',
+              'Icon': 'https://ecrinim-omega.vercel.app/apple-touch-icon.png'
+            },
+            body: JSON.stringify({
+              id: uniqueMsgId,
+              sender: currentRole,
+              recipient: cfg.targetName,
+              text: messageToSend,
+              time: now
+            })
+          });
+        }
       } catch (err) {
         console.warn('Sinyal iletim uyarısı:', err);
+        showToast('Ağ hatası oluştu, tekrar dene.');
       } finally {
         isSending = false;
       }
@@ -1623,98 +1797,47 @@ class UniverseApp {
       giantHeartBtn.addEventListener('click', () => sendLove());
     }
 
-    // 7. Profesyonel Bildirim İzin & Canlı Teşhis Yönetimi
-    const updateNotificationStatus = () => {
-      if (!('Notification' in window)) {
-        if (permStatusDot) permStatusDot.className = 'status-dot red';
-        if (permStatusText) permStatusText.innerHTML = 'Kilit Ekranı: <strong>Desteklenmiyor</strong>';
-        if (notifBtnText) notifBtnText.textContent = 'Tarayıcı Desteklemiyor';
-        if (enableNotifBtn) enableNotifBtn.disabled = true;
-        return;
-      }
-
-      const state = Notification.permission;
-      if (state === 'granted') {
-        if (permStatusDot) permStatusDot.className = 'status-dot green';
-        if (permStatusText) permStatusText.innerHTML = 'Kilit Ekranı İzni: <strong style="color:#10b981;">Aktif ✅</strong>';
-        if (notifBtnText) notifBtnText.textContent = '✅ Kilit Ekranı Bildirimleri Açık';
-        if (enableNotifBtn) enableNotifBtn.classList.add('granted');
-      } else if (state === 'denied') {
-        if (permStatusDot) permStatusDot.className = 'status-dot red';
-        if (permStatusText) permStatusText.innerHTML = 'Kilit Ekranı İzni: <strong style="color:#ef4444;">Engellendi ✕ (Ayarlardan Açın)</strong>';
-        if (notifBtnText) notifBtnText.textContent = '❌ Bildirim İzni Engellendi';
-        if (enableNotifBtn) enableNotifBtn.classList.remove('granted');
-      } else {
-        if (permStatusDot) permStatusDot.className = 'status-dot';
-        if (permStatusText) permStatusText.innerHTML = 'Kilit Ekranı İzni: <strong style="color:#f59e0b;">Bekliyor (Açınız)</strong>';
-        if (notifBtnText) notifBtnText.textContent = '🔔 Kilit Ekranı Bildirimlerini Aç';
-        if (enableNotifBtn) enableNotifBtn.classList.remove('granted');
-      }
-    };
-    updateNotificationStatus();
-
-    const requestPermission = async () => {
-      if (!('Notification' in window)) {
-        alert('Cihazınız web bildirimlerini desteklemiyor. iOS kullanıyorsanız önce Paylaş ➔ Ana Ekrana Ekle yapmalısınız.');
-        return;
-      }
-      try {
-        const perm = await Notification.requestPermission();
-        updateNotificationStatus();
-        if (perm === 'granted') {
-          showToast('Harika! Kilit ekranı bildirimleri aktif edildi.');
-          sendLocalTestNotification();
-        } else if (perm === 'denied') {
-          alert('Bildirim izni reddedildi. Kilit ekranında bildirim alabilmek için telefonunuzun ayarlarından siteye bildirim izni vermeniz gerekir.');
-        }
-      } catch (e) {
-        console.warn(e);
-      }
-    };
-
+    // 5. Bildirim İzni & Gerçek Push Aboneliği Butonu
     if (enableNotifBtn) {
-      enableNotifBtn.addEventListener('click', requestPermission);
-    }
-
-    // Yerel Bildirim Testi (Sadece bu telefonda test eder, karşı tarafa gitmez)
-    const sendLocalTestNotification = () => {
-      const cfg = CHANNELS[currentRole];
-      const title = '❤️ Seni Seviyorum! (Test Bildirimi)';
-      const body = `Kilit ekranı bildirimlerin başarıyla çalışıyor! ${cfg.targetName}'den gelen sevgi sinyalleri buraya düşecek ✨`;
-
-      if (navigator.serviceWorker && navigator.serviceWorker.controller) {
-        navigator.serviceWorker.ready.then(reg => {
-          reg.showNotification(title, {
-            body: body,
-            icon: '/apple-touch-icon.png',
-            badge: '/assets/icons/favicon-32x32.png',
-            vibrate: [150, 80, 200, 100, 250],
-            tag: 'love-signal-test',
-            renotify: true,
-            data: { url: '/#love' }
-          });
-        });
-      } else if ('Notification' in window && Notification.permission === 'granted') {
-        new Notification(title, {
-          body: body,
-          icon: '/apple-touch-icon.png'
-        });
-      }
-    };
-
-    if (testNotifBtn) {
-      testNotifBtn.addEventListener('click', () => {
+      enableNotifBtn.addEventListener('click', async () => {
         this.triggerHaptic(15);
-        if (Notification.permission !== 'granted') {
-          requestPermission();
+        const result = await syncClient.enablePushNotifications();
+        updateDiagnostics();
+        if (result.ok) {
+          showToast(result.message);
+          if (result.mode === 'web-push') {
+            await syncClient.sendServerPushTest();
+          }
         } else {
-          sendLocalTestNotification();
-          showToast('Örnek bildirim bu cihaza başarıyla gönderildi! 📲');
+          alert(result.message);
         }
       });
     }
 
-    // 8. Gelen Sevgi Sinyali Kutlama Modalı
+    // 6. Gerçek Sunucu Push Test Butonu
+    if (testNotifBtn) {
+      testNotifBtn.addEventListener('click', async () => {
+        this.triggerHaptic(15);
+        if (Notification.permission !== 'granted') {
+          const permRes = await syncClient.enablePushNotifications();
+          updateDiagnostics();
+          if (!permRes.ok) {
+            alert(permRes.message);
+            return;
+          }
+        }
+        const res = await syncClient.sendServerPushTest();
+        if (res.ok && res.mode === 'real-web-push') {
+          showToast('Sunucudan gerçek şifreli kilit ekranı bildirimi yollandı! 📲✅');
+        } else if (res.ok) {
+          showToast('Yerel test bildirimi bu cihaza gönderildi! 📲');
+        } else {
+          showToast(res.message || 'Bildirim testi gönderilemedi.');
+        }
+      });
+    }
+
+    // 7. Gelen Sevgi Sinyali Kutlama Modalı
     const showIncomingLoveModal = (sender, message) => {
       if (!incomingModal) return;
       if (incomingSenderEl) incomingSenderEl.textContent = `${sender} sana kalbini gönderdi...`;
@@ -1727,6 +1850,7 @@ class UniverseApp {
       cosmicAudio.playHeartbeat();
       this.triggerCosmicConfetti();
       spawnFloatingHearts();
+      syncClient.markSignalsRead();
     };
 
     if (incomingCloseBtn) {
@@ -1740,13 +1864,47 @@ class UniverseApp {
       incomingReplyBtn.addEventListener('click', () => {
         incomingModal.classList.remove('active');
         document.body.classList.remove('modal-active');
-        sendLove('Ben de seni sonsuz bir aşkla çok seviyorum birtanem! 💓');
+        sendLove('Ben de seni sonsuz bir aşkla çok seviyorum birtanem! 💓', 'reply');
       });
     }
 
-    // 9. Canlı SSE (Server-Sent Events) - Sadece Bu Cihaza Gelen Hattı Dinler
-    const connectSSE = () => {
-      if (typeof EventSource === 'undefined') return;
+    // 8. SyncClient olaylarını bağla (Gerçek Push + Bulut Senkronizasyon)
+    syncClient.onSync((data) => {
+      updateDiagnostics(data);
+      if (data && data.dbConfigured) {
+        if (eventSource) {
+          eventSource.close();
+          eventSource = null;
+        }
+        if (typeof data.totalSignalCount === 'number') {
+          totalLoveCount = data.totalSignalCount;
+          if (totalCountEl) totalCountEl.textContent = totalLoveCount.toString();
+        }
+        if (Array.isArray(data.signals) && data.signals.length > 0) {
+          const latest = data.signals[0];
+          const tStr = new Intl.DateTimeFormat('tr-TR', { hour: '2-digit', minute: '2-digit' }).format(new Date(latest.created_at));
+          if (lastTimeEl) lastTimeEl.textContent = `${latest.sender} ➔ ${latest.recipient} (${tStr})`;
+        }
+      } else if (!eventSource) {
+        connectFallbackSSE();
+      }
+    });
+
+    syncClient.onIncomingPush((payload) => {
+      if (!payload) return;
+      if (payload.type === 'love' && payload.sender && payload.sender !== currentRole) {
+        showIncomingLoveModal(payload.sender, payload.body || 'Seni çok seviyorum! 💖');
+      } else if (payload.type && payload.type !== 'test' && payload.sender && payload.sender !== currentRole) {
+        if (this.coupleFeatures) {
+          this.coupleFeatures.showFloatingBanner(`${payload.title || 'Yeni Güncelleme'}: ${payload.body || ''}`);
+        }
+        cosmicAudio.playChime();
+      }
+    });
+
+    // 9. Yedek SSE Dinleyici (Sadece veritabanı henüz bağlanmadıysa devreye girer)
+    const connectFallbackSSE = () => {
+      if (syncClient.dbConfigured || typeof EventSource === 'undefined') return;
       const cfg = CHANNELS[currentRole];
       if (!cfg) return;
 
@@ -1755,124 +1913,80 @@ class UniverseApp {
           eventSource.close();
           eventSource = null;
         }
-
         if (reconnectTimeout) {
           clearTimeout(reconnectTimeout);
           reconnectTimeout = null;
         }
 
-        const listenUrl = `https://ntfy.sh/${cfg.listenTopic}/sse`;
-        eventSource = new EventSource(listenUrl);
-
+        eventSource = new EventSource(`https://ntfy.sh/${cfg.listenTopic}/sse`);
         eventSource.onopen = () => {
-          if (liveStatusText) liveStatusText.textContent = `Canlı Hat: ${cfg.role} Dinlemede`;
+          if (!syncClient.dbConfigured && liveStatusText) {
+            liveStatusText.textContent = `Canlı Hat: ${cfg.role} Dinlemede`;
+          }
         };
 
         eventSource.onmessage = (event) => {
+          if (syncClient.dbConfigured) return;
           try {
             const raw = JSON.parse(event.data);
             if (raw.event !== 'message' || !raw.message) return;
-
-            // Tekilleştirme (aynı mesajı tekrar tetiklememek için)
             if (raw.id && seenMessageIds.has(raw.id)) return;
-            if (raw.id) {
-              seenMessageIds.add(raw.id);
-              if (seenMessageIds.size > 150) {
-                const first = seenMessageIds.values().next().value;
-                seenMessageIds.delete(first);
-              }
-            }
+            if (raw.id) seenMessageIds.add(raw.id);
 
             let parsedBody = null;
             try {
               parsedBody = JSON.parse(raw.message);
-            } catch (e) {
+            } catch (_) {
               parsedBody = { sender: cfg.targetName, text: raw.message, time: Date.now() };
             }
 
-            // Güvenlik denetimi: Eğer bir şekilde kendi gönderdiğimiz mesaj gelirse (asla olmamalı) yok say
-            if (parsedBody.sender === currentRole) {
-              return;
-            }
-
-            // Mesaj çok eskiyse (2 dakikadan eski geçmiş SSE kaydı) anlık popup patlatma
-            const msgAge = Date.now() - (parsedBody.time || Date.now());
-            if (msgAge > 120000) {
-              return;
-            }
+            if (parsedBody.sender === currentRole) return;
+            if (Date.now() - (parsedBody.time || Date.now()) > 120000) return;
 
             const sender = parsedBody.sender || cfg.targetName;
             const text = parsedBody.text || raw.message;
-
-            // Kilit ekranında / arka planda ise Service Worker bildirimi patlat
-            if (Notification.permission === 'granted' && document.hidden) {
-              if (navigator.serviceWorker && navigator.serviceWorker.controller) {
-                navigator.serviceWorker.ready.then(reg => {
-                  reg.showNotification(`❤️ ${sender}'den Sevgi Sinyali!`, {
-                    body: `"${text}"`,
-                    icon: '/apple-touch-icon.png',
-                    badge: '/assets/icons/favicon-32x32.png',
-                    vibrate: [200, 100, 200, 100, 300],
-                    tag: 'love-signal-' + Date.now(),
-                    renotify: true,
-                    data: { url: '/#love' }
-                  });
-                });
-              }
-            } else {
-              // Uygulama ekranda açıksa görsel kutlama modalını aç
-              showIncomingLoveModal(sender, text);
-            }
-
-            // Sayacı ve son sinyal vaktini güncelle
-            totalLoveCount++;
-            localStorage.setItem('ecrin_love_count', totalLoveCount.toString());
-            const timeStr = new Intl.DateTimeFormat('tr-TR', { hour: '2-digit', minute: '2-digit' }).format(new Date());
-            localStorage.setItem('ecrin_last_love_time', `${sender} ➔ Bu Cihaz (${timeStr})`);
-            updateStatsUI();
-
-          } catch (e) {
-            console.warn('SSE parse error:', e);
-          }
+            showIncomingLoveModal(sender, text);
+          } catch (_) {}
         };
 
         eventSource.onerror = () => {
-          if (liveStatusText) liveStatusText.textContent = 'Bağlantı Yenileniyor...';
           if (eventSource) {
             eventSource.close();
             eventSource = null;
           }
-          // 4 saniye sonra otomatik yeniden bağlan
-          reconnectTimeout = setTimeout(() => {
-            connectSSE();
-          }, 4000);
+          if (!syncClient.dbConfigured) {
+            reconnectTimeout = setTimeout(connectFallbackSSE, 5000);
+          }
         };
-      } catch (e) {
-        console.warn('SSE bağlantı hatası:', e);
+      } catch (_) {}
+    };
+
+    // İlk UI kurulumu
+    applyDeviceRole(currentRole, false);
+
+    // Bildirimden gelen derin bağlantı (Deep-link hash) yönlendirici
+    const handleHashNavigation = () => {
+      const map = {
+        '#love': 'love-button',
+        '#space': 'couple-space',
+        '#dreams': 'dreams',
+        '#gallery': 'gallery'
+      };
+      const targetTab = map[window.location.hash];
+      if (targetTab) {
+        setTimeout(() => {
+          this.openPortal();
+          const tabBtn = document.querySelector(`.portal-tab-btn[data-tab="${targetTab}"]`);
+          if (tabBtn) tabBtn.click();
+          if (targetTab === 'love-button') {
+            syncClient.markSignalsRead();
+          }
+        }, 350);
       }
     };
 
-    // İlk kurulumu başlat
-    applyDeviceRole(currentRole, false);
-
-    // Sayfa görünürlüğü değiştiğinde (ekran kilidi açıldığında) SSE ve izin durumunu tazele
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) {
-        updateNotificationStatus();
-        if (!eventSource || eventSource.readyState === EventSource.CLOSED) {
-          connectSSE();
-        }
-      }
-    });
-
-    // Hash kontrolü (#love ile açıldıysa direkt bu sekmeye geç)
-    if (window.location.hash === '#love') {
-      setTimeout(() => {
-        this.openPortal();
-        const tabBtn = document.querySelector('.portal-tab-btn[data-tab="love-button"]');
-        if (tabBtn) tabBtn.click();
-      }, 500);
-    }
+    handleHashNavigation();
+    window.addEventListener('hashchange', handleHashNavigation);
   }
 
   setupGeneralEvents() {

@@ -3,8 +3,36 @@ const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
 
+// Yerel .env.local dosyasını otomatik yükle
+const envLocalPath = path.join(__dirname, '.env.local');
+if (fs.existsSync(envLocalPath)) {
+  const lines = fs.readFileSync(envLocalPath, 'utf8').split('\n');
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eqIdx = trimmed.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = trimmed.slice(0, eqIdx).trim();
+    let val = trimmed.slice(eqIdx + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    if (!process.env[key]) {
+      process.env[key] = val;
+    }
+  }
+}
+
 const PORT = process.env.PORT || 3000;
 const ROOT_DIR = __dirname;
+
+const API_ROUTES = {
+  '/api/health': './api/health',
+  '/api/push': './api/push',
+  '/api/signals': './api/signals',
+  '/api/sync': './api/sync',
+  '/api/memories': './api/memories'
+};
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=UTF-8',
@@ -16,6 +44,7 @@ const MIME_TYPES = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.gif': 'image/gif',
+  '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
   '.mp3': 'audio/mpeg',
@@ -24,18 +53,35 @@ const MIME_TYPES = {
   '.woff2': 'font/woff2'
 };
 
-const server = http.createServer((req, res) => {
-  // CORS ve güvenlik başlıkları
+const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
 
   let reqPath = decodeURI(req.url.split('?')[0]);
+
+  // API isteklerini yerel sunucusuz fonksiyonlara yönlendir
+  if (API_ROUTES[reqPath]) {
+    try {
+      const handler = require(API_ROUTES[reqPath]);
+      await handler(req, res);
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=UTF-8' });
+      res.end(JSON.stringify({ ok: false, error: err.message }));
+    }
+    return;
+  }
+
   if (reqPath === '/' || reqPath === '') {
     reqPath = '/index.html';
   }
 
-  const filePath = path.join(ROOT_DIR, reqPath);
+  // api/ veya gizli dosyaların statik olarak servis edilmesini engelle
+  if (reqPath.startsWith('/api/') || reqPath.startsWith('/.')) {
+    res.writeHead(403);
+    res.end('Erişim reddedildi');
+    return;
+  }
 
-  // Dizin dışına çıkışları engelle (Güvenlik)
+  const filePath = path.join(ROOT_DIR, reqPath);
   if (!filePath.startsWith(ROOT_DIR)) {
     res.writeHead(403);
     res.end('Erişim reddedildi');
@@ -52,6 +98,10 @@ const server = http.createServer((req, res) => {
     const ext = path.extname(filePath).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
 
+    if (reqPath === '/sw.js') {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    }
+
     res.writeHead(200, { 'Content-Type': contentType });
     fs.createReadStream(filePath).pipe(res);
   });
@@ -64,7 +114,8 @@ server.listen(PORT, () => {
   console.log(`🚀 Siteye buradan ulaşabilirsin: ${url}`);
   console.log(`======================================================\n`);
 
-  // Mac / Windows tarayıcıyı otomatik açmayı dene
-  const openCmd = process.platform === 'darwin' ? `open ${url}` : process.platform === 'win32' ? `start ${url}` : `xdg-open ${url}`;
-  exec(openCmd, () => {});
+  if (process.env.NO_OPEN !== '1') {
+    const openCmd = process.platform === 'darwin' ? `open ${url}` : process.platform === 'win32' ? `start ${url}` : `xdg-open ${url}`;
+    exec(openCmd, () => {});
+  }
 });

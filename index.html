@@ -52,7 +52,7 @@
   <meta name="apple-mobile-web-app-title" content="Ecrinim">
 
   <!-- Özel Stiller -->
-  <link rel="stylesheet" href="css/style.css?v=4.0">
+  <link rel="stylesheet" href="css/style.css?v=5.0">
 </head>
 <body>
 
@@ -151,12 +151,16 @@
           "Karanlık bir evrende, kalbimi aydınlatan en parlak yıldız sensin..."
         </p>
 
-        <!-- Hızlı Sevgi Sinyali Tuşu (Hero Shortcut) -->
+        <!-- Hızlı Sevgi Sinyali Tuşu & Canlı Partner Durumu (Hero Shortcut) -->
         <div class="hero-love-shortcut">
-          <button type="button" id="hero-quick-love-btn" class="hero-quick-love-btn" title="Ecrin'e Sevgi Sinyali Gönder">
+          <button type="button" id="hero-quick-love-btn" class="hero-quick-love-btn" title="Sevgi Sinyali Gönder">
             <span class="hero-love-heart">💓</span>
             <span class="hero-love-text">Sevgi Sinyali Gönder</span>
             <span class="hero-love-badge">Seni Seviyorum</span>
+          </button>
+          <button type="button" id="hero-partner-status-pill" class="hero-partner-status-pill" title="Bizim Alanı Aç">
+            <span class="partner-status-dot"></span>
+            <span id="hero-partner-status-text">🥰 Sevgilinin canlı durumu yükleniyor...</span>
           </button>
         </div>
 
@@ -240,6 +244,9 @@
           </button>
           <button class="portal-tab-btn" data-tab="love-button">
             <span class="tab-icon">💓</span> Sevgi Tuşu
+          </button>
+          <button class="portal-tab-btn" data-tab="couple-space">
+            <span class="tab-icon">🏡</span> Bizim Alan
           </button>
           <!-- Geçici olarak kaldırıldı (Daha sonra eklenecek)
           <button class="portal-tab-btn" data-tab="timeline">
@@ -516,12 +523,16 @@
               <!-- Canlı Teşhis Şeridi -->
               <div class="notif-status-bar">
                 <div class="status-item">
-                  <span class="status-dot green"></span>
-                  <span class="status-text">İletim Kanalı: <strong>Canlı Çift Hat</strong></span>
+                  <span class="status-dot" id="cloud-status-dot"></span>
+                  <span class="status-text" id="cloud-status-text">Sunucu & Veritabanı: Kontrol ediliyor...</span>
                 </div>
                 <div class="status-item">
                   <span class="status-dot" id="perm-status-dot"></span>
-                  <span class="status-text" id="perm-status-text">Kilit Ekranı İzni: Denetleniyor...</span>
+                  <span class="status-text" id="perm-status-text">Bu Cihaz (Push): Denetleniyor...</span>
+                </div>
+                <div class="status-item">
+                  <span class="status-dot" id="partner-push-dot"></span>
+                  <span class="status-text" id="partner-push-text">Karşı Telefon: Kontrol ediliyor...</span>
                 </div>
               </div>
 
@@ -531,13 +542,13 @@
                   <span class="btn-icon">🔔</span>
                   <span id="notif-btn-text">Kilit Ekranı Bildirimlerini Aç</span>
                 </button>
-                <button type="button" id="test-notification-btn" class="test-notif-btn" title="Kendi cihazında test et">
+                <button type="button" id="test-notification-btn" class="test-notif-btn" title="Kendi cihazında gerçek bildirim testi">
                   <span>Bu Cihazda Test Et 📲</span>
                 </button>
               </div>
               
-              <div class="notif-guide-hint">
-                💡 <strong>iPhone (iOS) Kullanıcıları İçin:</strong> Bildirimleri kilit ekranında alabilmek için Safari'den <em>Paylaş ➔ Ana Ekrana Ekle</em> diyerek uygulamayı yüklemiş olmanız gerekmektedir.
+              <div class="notif-guide-hint" id="notif-guide-hint">
+                💡 <strong>iPhone (iOS) Kullanıcıları İçin:</strong> Gerçek kilit ekranı bildirimleri için Safari'den <em>Paylaş ➔ Ana Ekrana Ekle</em> diyerek uygulamayı ana ekrandan açıp yukarıdaki butona dokunmanız gerekir.
               </div>
             </div>
 
@@ -545,7 +556,7 @@
             <div class="love-stats-card">
               <div class="live-status-pill">
                 <span class="live-dot-pulse"></span>
-                <span id="live-connection-status">Canlı Sevgi Hattı Aktif</span>
+                <span id="live-connection-status">Canlı Sevgi Hattı Bağlanıyor...</span>
               </div>
               <div class="stats-counter-row">
                 <div class="stat-box">
@@ -554,10 +565,147 @@
                 </div>
                 <div class="stat-box">
                   <span class="stat-desc" id="last-love-time">Henüz sinyal yok</span>
-                  <span class="stat-label">Son Gönderilen</span>
+                  <span class="stat-label">Son Sinyal</span>
                 </div>
               </div>
             </div>
+
+            <!-- GERÇEK ZAMANLI SEVGİ SİNYALİ GEÇMİŞİ -->
+            <div class="love-history-card">
+              <div class="love-history-header">
+                <h4>💓 Canlı Sinyal Akışı</h4>
+                <span class="love-history-badge" id="love-history-sync-badge">Senkronize</span>
+              </div>
+              <div class="love-history-list" id="love-history-list">
+                <div class="love-history-empty">Henüz kaydedilmiş sinyal yok. İlk sevgi sinyalini yukarıdaki kalpten gönder!</div>
+              </div>
+            </div>
+
+          </div>
+        </div>
+
+        <!-- ============================================== -->
+        <!-- 2B. SEKME: BİZİM ALAN (DURUM, NOTLAR, TAKVİM)  -->
+        <!-- ============================================== -->
+        <div class="portal-tab-panel" id="tab-couple-space">
+          <div class="couple-space-wrapper">
+
+            <!-- 1. CANLI DURUM & RUH HALİ -->
+            <section class="space-card mood-section">
+              <div class="space-card-header">
+                <div class="space-header-left">
+                  <span class="space-section-kicker">CANLI SENKRONİZE DURUM</span>
+                  <h3>Şu An Ne Yapıyoruz? 🌤️</h3>
+                </div>
+                <span class="space-live-badge" id="space-sync-badge">Canlı</span>
+              </div>
+
+              <div class="partner-status-grid">
+                <div class="partner-live-box" id="status-card-Efe">
+                  <div class="partner-live-top">
+                    <span class="partner-mood-emoji" id="status-emoji-Efe">🥰</span>
+                    <div class="partner-live-meta">
+                      <span class="partner-live-name">Efe</span>
+                      <span class="partner-live-time" id="status-time-Efe">Güncelleniyor...</span>
+                    </div>
+                  </div>
+                  <div class="partner-live-label" id="status-label-Efe">Seni Düşünüyorum</div>
+                  <p class="partner-live-note" id="status-note-Efe">Kalbim her an seninle...</p>
+                </div>
+
+                <div class="partner-live-box" id="status-card-Ecrin">
+                  <div class="partner-live-top">
+                    <span class="partner-mood-emoji" id="status-emoji-Ecrin">✨</span>
+                    <div class="partner-live-meta">
+                      <span class="partner-live-name">Ecrin</span>
+                      <span class="partner-live-time" id="status-time-Ecrin">Güncelleniyor...</span>
+                    </div>
+                  </div>
+                  <div class="partner-live-label" id="status-label-Ecrin">Yıldızların Altında</div>
+                  <p class="partner-live-note" id="status-note-Ecrin">Bizim evrenimizdeyiz 💖</p>
+                </div>
+              </div>
+
+              <div class="mood-composer">
+                <span class="composer-label" id="mood-composer-label">Kendi Durumunu Güncelle</span>
+                <div class="mood-chips-grid" id="mood-chips-grid">
+                  <button type="button" class="mood-chip active" data-emoji="🥰" data-label="Seni Düşünüyorum">🥰 Seni Düşünüyorum</button>
+                  <button type="button" class="mood-chip" data-emoji="🥺" data-label="Çok Özledim">🥺 Çok Özledim</button>
+                  <button type="button" class="mood-chip" data-emoji="☕" data-label="Kahve / Mola">☕ Kahve / Mola</button>
+                  <button type="button" class="mood-chip" data-emoji="📚" data-label="Çalışıyorum">📚 Çalışıyorum</button>
+                  <button type="button" class="mood-chip" data-emoji="🎧" data-label="Müzik Dinliyorum">🎧 Müzik Dinliyorum</button>
+                  <button type="button" class="mood-chip" data-emoji="🚗" data-label="Yoldayım">🚗 Yoldayım</button>
+                  <button type="button" class="mood-chip" data-emoji="🍽️" data-label="Yemek Vakti">🍽️ Yemek Vakti</button>
+                  <button type="button" class="mood-chip" data-emoji="😴" data-label="Uykum Geldi">😴 Uykum Geldi</button>
+                </div>
+                <div class="mood-input-row">
+                  <input type="text" id="mood-note-input" placeholder="Kısa bir not ekle (örn: 10 dk sonra arayacağım)..." maxlength="160" autocomplete="off">
+                  <button type="button" id="save-mood-btn" class="space-primary-btn">Paylaş & Bildir</button>
+                </div>
+                <label class="notify-toggle-row">
+                  <input type="checkbox" id="mood-notify-toggle" checked>
+                  <span>Güncelleyince sevgilimin telefonuna bildirim gitsin</span>
+                </label>
+              </div>
+            </section>
+
+            <!-- 2. ORTAK AŞK PANOSU (GÜNLÜK NOTLAR) -->
+            <section class="space-card notes-section">
+              <div class="space-card-header">
+                <div class="space-header-left">
+                  <span class="space-section-kicker">İKİ TELEFON ARASI ORTAK DEFTER</span>
+                  <h3>Ortak Aşk Panomuz 📝</h3>
+                </div>
+                <span class="space-count-pill" id="notes-count-pill">0 Not</span>
+              </div>
+
+              <form id="shared-note-form" class="note-composer-form">
+                <input type="text" id="note-title-input" placeholder="Başlık (isteğe bağlı)..." maxlength="80" autocomplete="off">
+                <textarea id="note-content-input" rows="3" placeholder="Sevgiline günün notunu, küçük bir sırrı veya aklından geçeni bırak..." maxlength="600" required></textarea>
+                <div class="note-composer-footer">
+                  <div class="note-color-picker" id="note-color-picker" aria-label="Not Rengi">
+                    <button type="button" class="color-swatch active" data-theme="rose" title="Gül Pembe"></button>
+                    <button type="button" class="color-swatch" data-theme="gold" title="Altın Işıltı"></button>
+                    <button type="button" class="color-swatch" data-theme="violet" title="Kozmik Mor"></button>
+                    <button type="button" class="color-swatch" data-theme="nebula" title="Gece Mavisi"></button>
+                  </div>
+                  <button type="submit" class="space-primary-btn" id="submit-note-btn">Panoya Bırak 💌</button>
+                </div>
+              </form>
+
+              <div class="shared-notes-grid" id="shared-notes-grid">
+                <!-- JS ile doldurulacak -->
+              </div>
+            </section>
+
+            <!-- 3. ÖZEL GÜNLER & GERİ SAYIM TAKVİMİ -->
+            <section class="space-card events-section">
+              <div class="space-card-header">
+                <div class="space-header-left">
+                  <span class="space-section-kicker">BİRLİKTE BEKLEDİĞİMİZ ANLAR</span>
+                  <h3>Özel Günlerimiz & Hatırlatıcı 🗓️</h3>
+                </div>
+              </div>
+
+              <div class="events-grid" id="shared-events-grid">
+                <!-- JS ile doldurulacak -->
+              </div>
+
+              <form id="shared-event-form" class="event-composer-form">
+                <select id="event-icon-select" aria-label="Simge">
+                  <option value="💍">💍</option>
+                  <option value="🎂">🎂</option>
+                  <option value="✈️">✈️</option>
+                  <option value="💘">💘</option>
+                  <option value="🌹">🌹</option>
+                  <option value="🥂">🥂</option>
+                  <option value="🌟">🌟</option>
+                </select>
+                <input type="text" id="event-title-input" placeholder="Özel gün adı (örn: Doğum Günün)" maxlength="80" required autocomplete="off">
+                <input type="date" id="event-date-input" required>
+                <button type="submit" class="space-primary-btn">Ekle</button>
+              </form>
+            </section>
 
           </div>
         </div>
@@ -674,8 +822,35 @@
         <div class="portal-tab-panel" id="tab-gallery">
           <div class="gallery-intro">
             <h2>Bizim Fotoğraflarımız 📸</h2>
-            <p>Büyütmek veya detaylı incelemek için fotoğraflara dokunabilirsin.</p>
+            <p>Büyütmek için fotoğraflara dokunabilir veya ikimizin ortak galerisine telefonundan yeni bir anı ekleyebilirsin.</p>
+            <button type="button" id="toggle-memory-upload-btn" class="memory-upload-toggle-btn">
+              <span>+ Yeni Anı Fotoğrafı Ekle</span>
+            </button>
           </div>
+
+          <form id="memory-upload-form" class="memory-upload-card" style="display: none;">
+            <div class="memory-upload-grid">
+              <label class="memory-file-dropzone" for="memory-file-input">
+                <input type="file" id="memory-file-input" accept="image/*" hidden>
+                <img id="memory-preview-img" class="memory-preview-img" alt="Önizleme" style="display: none;">
+                <div id="memory-dropzone-placeholder" class="memory-dropzone-placeholder">
+                  <span class="dropzone-icon">📷</span>
+                  <span>Telefonundan fotoğraf seç</span>
+                  <small>Otomatik sıkıştırılır ve iki telefona senkronize olur</small>
+                </div>
+              </label>
+              <div class="memory-fields-col">
+                <input type="text" id="memory-title-input" placeholder="Anı başlığı (örn: Sahilde Gün Batımı)" maxlength="80" required autocomplete="off">
+                <input type="text" id="memory-subtitle-input" placeholder="Kısa bir not veya hikaye..." maxlength="180" autocomplete="off">
+                <input type="date" id="memory-date-input">
+                <div class="memory-form-actions">
+                  <button type="button" id="cancel-memory-btn" class="memory-cancel-btn">Vazgeç</button>
+                  <button type="submit" id="submit-memory-btn" class="space-primary-btn">Anıyı Kaydet & Bildir ✨</button>
+                </div>
+              </div>
+            </div>
+          </form>
+
           <div class="gallery-grid" id="gallery-grid">
             <!-- JS ile doldurulacak -->
           </div>
@@ -885,6 +1060,6 @@
   </div>
 
   <!-- Ana Uygulama Modülü -->
-  <script type="module" src="js/app.js?v=4.5"></script>
+  <script type="module" src="js/app.js?v=5.0"></script>
 </body>
 </html>
