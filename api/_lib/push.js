@@ -1,6 +1,6 @@
-const webpush = require('web-push');
 const { getSql, ensureSchema, isDbConfigured } = require('./db');
 
+let webpushModule = null;
 let vapidConfigured = false;
 
 function getVapidConfig() {
@@ -20,17 +20,21 @@ function getPublicVapidKey() {
   return getVapidConfig().publicKey || null;
 }
 
-function ensureVapid() {
-  if (vapidConfigured) return true;
-  if (!isPushConfigured()) return false;
-  const { publicKey, privateKey, subject } = getVapidConfig();
-  webpush.setVapidDetails(subject, publicKey, privateKey);
-  vapidConfigured = true;
-  return true;
+async function getWebPush() {
+  if (!webpushModule) {
+    const mod = await import('web-push');
+    webpushModule = mod.default || mod;
+  }
+  if (!vapidConfigured && isPushConfigured()) {
+    const { publicKey, privateKey, subject } = getVapidConfig();
+    webpushModule.setVapidDetails(subject, publicKey, privateKey);
+    vapidConfigured = true;
+  }
+  return webpushModule;
 }
 
 async function deliverToSubscriptions(rows, payload) {
-  if (!ensureVapid()) {
+  if (!isPushConfigured()) {
     return {
       configured: false,
       delivered: 0,
@@ -40,6 +44,7 @@ async function deliverToSubscriptions(rows, payload) {
     };
   }
 
+  const webpush = await getWebPush();
   const sql = getSql();
   const serialized = JSON.stringify({
     title: payload.title || '❤️ Ecrin & Efe',
